@@ -16,7 +16,7 @@ Live site: https://gamerewind.uk/
 
 ## Data
 
-The app loads data from a Google Sheet through OpenSheet and Google Visualization endpoints. Expected tabs include:
+The app loads data from a Google Sheet directly through Google Visualization endpoints. Expected tabs include:
 
 - `Games`
 - `Cinema`

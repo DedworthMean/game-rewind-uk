@@ -1,14 +1,11 @@
 (function () {
-  const SHEET_URLS = {
-    games: "https://opensheet.elk.sh/1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU/Games",
-    cinema: "https://opensheet.elk.sh/1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU/Cinema",
-    music: "https://opensheet.elk.sh/1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU/Music",
-    wwe: "https://opensheet.elk.sh/1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU/WWE",
-    rental: "https://opensheet.elk.sh/1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU/Rental",
-    cartoons: "https://opensheet.elk.sh/1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU/Cartoons",
-    console: "https://opensheet.elk.sh/1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU/Console"
-  };
   const GOOGLE_SHEET_ID = "1rEjpzvAYKZiBsu_jzZKHSZkeGzEate3ZBj0VKwuzefU";
+  const SHEET_URLS = Object.fromEntries(
+    ["Games", "Cinema", "Music", "WWE", "Rental", "Cartoons", "Console"].map((name) => [
+      name.toLowerCase(),
+      `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(name)}`
+    ])
+  );
   const RETRO_WEEKEND_GID = "435750815";
 
   const IGDB_PROXY = "https://igdb-cover-proxy.deanagacy.workers.dev";
@@ -82,7 +79,9 @@
           throw new Error("Failed to fetch: " + res.status + " " + res.statusText);
         }
 
-        const rows = await res.json();
+        const rows = new URL(url).hostname === "docs.google.com"
+          ? parseGoogleVisualizationResponse(await res.text())
+          : await res.json();
         if (!Array.isArray(rows)) throw new Error("Sheet response was not an array");
         return rows;
       } catch (err) {
@@ -93,6 +92,29 @@
     }
 
     throw lastError || new Error("Sheet request failed");
+  }
+
+  function visualizationRows(payload) {
+    if (payload.status === "error" || !payload.table || !Array.isArray(payload.table.cols) || !Array.isArray(payload.table.rows)) {
+      throw new Error("Google Sheets returned an invalid table");
+    }
+    const columns = payload.table.cols.map((column) => column.label || column.id || "");
+    return payload.table.rows.map((row) => {
+      const record = {};
+      columns.forEach((column, index) => {
+        const cell = row.c[index];
+        record[column] = cell ? (cell.f ?? cell.v ?? "") : "";
+      });
+      return record;
+    });
+  }
+
+  function parseGoogleVisualizationResponse(text) {
+    // Google's JSON endpoint wraps its payload in a callback. Parse data only;
+    // never execute the returned JavaScript.
+    const match = text.match(/^\s*(?:\/\*[\s\S]*?\*\/\s*)?google\.visualization\.Query\.setResponse\(([\s\S]*)\);?\s*$/);
+    if (!match) throw new Error("Unexpected Google Sheets response");
+    return visualizationRows(JSON.parse(match[1]));
   }
 
   async function fetchGoogleVisualizationRowsOnce(sheetId, gid) {
@@ -116,17 +138,7 @@
 
       window[callbackName] = (payload) => {
         try {
-          const columns = payload.table.cols.map((column) => column.label || column.id || "");
-          const rows = payload.table.rows.map((row) => {
-            const record = {};
-
-            columns.forEach((column, index) => {
-              const cell = row.c[index];
-              record[column] = cell ? (cell.f || cell.v || "") : "";
-            });
-
-            return record;
-          });
+          const rows = visualizationRows(payload);
 
           cleanup();
           resolve(rows);

@@ -18,7 +18,18 @@ function loadBrowserScript(fileName, fetchImpl = async () => {
     URL,
     URLSearchParams,
     console: { ...console, warn: () => {} },
-    fetch: fetchImpl,
+    fetch: async (...args) => {
+      const response = await fetchImpl(...args);
+      if (new URL(args[0]).hostname !== "docs.google.com" || response.text) return response;
+      const rows = await response.json();
+      const labels = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+      return { ...response, text: async () => "/*O_o*/\ngoogle.visualization.Query.setResponse(" + JSON.stringify({
+        status: "ok", table: {
+          cols: labels.map((label) => ({ label })),
+          rows: rows.map((row) => ({ c: labels.map((label) => ({ v: row[label] ?? "" })) }))
+        }
+      }) + ");" };
+    },
     window
   });
   const source = fs.readFileSync(path.join(projectRoot, fileName), "utf8");
@@ -204,7 +215,7 @@ test("Games become usable before optional sheets finish", async () => {
   let signalReady;
   const ready = new Promise((resolve) => { signalReady = resolve; });
   const data = loadBrowserScript("game-rewind-data.js", async (url) => {
-    if (String(url).endsWith("/Games")) {
+    if (new URL(url).searchParams.get("sheet") === "Games") {
       return { ok: true, json: async () => [{ "Game Title": "Doom", "Console": "PC", "UK Release Date": "October 1993" }] };
     }
     await optionalGate;
@@ -228,7 +239,7 @@ test("invalid required Games fail without waiting for optional sheets", async ()
   let releaseOptional;
   const gate = new Promise((resolve) => { releaseOptional = resolve; });
   const data = loadBrowserScript("game-rewind-data.js", async (url) => {
-    if (!String(url).endsWith("/Games")) await gate;
+    if (new URL(url).searchParams.get("sheet") !== "Games") await gate;
     return { ok: true, json: async () => [] };
   }).GameRewindData;
   let readyCalled = false;
@@ -243,8 +254,8 @@ test("invalid required Games fail without waiting for optional sheets", async ()
 
 test("optional feed failures preserve early Games readiness and final availability", async () => {
   const data = loadBrowserScript("game-rewind-data.js", async (url) => {
-    if (String(url).endsWith("/Cinema")) throw new Error("Optional outage");
-    return { ok: true, json: async () => String(url).endsWith("/Games")
+    if (new URL(url).searchParams.get("sheet") === "Cinema") throw new Error("Optional outage");
+    return { ok: true, json: async () => new URL(url).searchParams.get("sheet") === "Games"
       ? [{ "Game Title": "Doom", "UK Release Date": "October 1993" }] : [] };
   }).GameRewindData;
   let readyCalled = false;
@@ -314,4 +325,32 @@ test("obsolete render failures do not break a newer share card and current failu
   const current = await renderer.getRender();
   old.reject(new Error("Obsolete failure"));
   assert.equal((await oldPreview).canvas, current.canvas);
+});
+
+
+test("Google Sheets responses preserve formatted dates, zero values, and blank cells", async () => {
+  const data = loadBrowserScript("game-rewind-data.js", async () => ({
+    ok: true,
+    text: async () => '/*O_o*/\ngoogle.visualization.Query.setResponse({"status":"ok","table":{"cols":[{"label":"UK Release Date"},{"label":"Game Title"},{"label":"Count"},{"label":"Image URL"}],"rows":[{"c":[{"v":"Date(1986,8,1)","f":" September 1986"},{"v":"Excitebike"},{"v":0},null]}]}});'
+  })).GameRewindData;
+  const rows = await data.fetchJsonArray(data.SHEET_URLS.games);
+  assert.equal(rows[0]["Game Title"], "Excitebike");
+  assert.equal(rows[0].Count, 0);
+  assert.equal(rows[0]["Image URL"], "");
+  assert.equal(data.parseMonthYear(rows[0]["UK Release Date"]).month, 9);
+});
+
+test("Google Sheets errors and unexpected HTML are rejected and retried", async () => {
+  for (const body of [
+    'google.visualization.Query.setResponse({"status":"error","errors":[{"reason":"access_denied"}]});',
+    '<html>Sign in</html>'
+  ]) {
+    let attempts = 0;
+    const data = loadBrowserScript("game-rewind-data.js", async () => {
+      attempts += 1;
+      return { ok: true, text: async () => body };
+    }).GameRewindData;
+    await assert.rejects(() => data.fetchJsonArray(data.SHEET_URLS.games), /Google Sheets/);
+    assert.equal(attempts, 2);
+  }
 });
